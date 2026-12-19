@@ -39,8 +39,6 @@ import org.polyfrost.polyhitbox.api.HitboxElement
 import org.polyfrost.polyhitbox.config.HitboxCategory
 import org.polyfrost.polyhitbox.config.HitboxConfig
 import org.polyfrost.polyhitbox.config.ModConfig
-//? if <26.1
-//import org.polyfrost.polyhitbox.mixin.FovAccessor
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -63,7 +61,7 @@ import java.util.Optional
 import java.util.OptionalDouble
 //?}
 //? if = 1.8.9 {
-/*import net.minecraft.client.render.platform.GlStateManager
+/*import com.mojang.blaze3d.platform.GlStateManager
 import net.minecraft.client.render.platform.MemoryTracker
 import net.minecraft.client.render.vertex.DefaultVertexFormat
 import net.minecraft.client.render.vertex.Tesselator
@@ -290,17 +288,15 @@ object HitboxRenderer {
     /*private fun partialTick(): Float = Minecraft.getInstance().timer.getGameTimeDeltaPartialTick(false)
     *///?}
 
+    // useFovSetting is what renderLevel passes for the level projection
     //? if >=26.1 {
     private fun effectiveFov(camera: Camera): Float = camera.fov
     //?} elif >=1.21.4 {
-    /*private fun effectiveFov(camera: Camera): Float =
-        (Minecraft.getInstance().gameRenderer as FovAccessor).`polyhitbox$fov`(camera, partialTicks, true)
+    /*private fun effectiveFov(camera: Camera): Float = Minecraft.getInstance().gameRenderer.getFov(camera, partialTicks, true)
     *///?} elif >1.8.9 {
-    /*private fun effectiveFov(camera: Camera): Float =
-        (Minecraft.getInstance().gameRenderer as FovAccessor).`polyhitbox$fov`(camera, partialTicks, true).toFloat()
+    /*private fun effectiveFov(camera: Camera): Float = Minecraft.getInstance().gameRenderer.getFov(camera, partialTicks, true).toFloat()
     *///?} else {
-    /*private fun effectiveFov(camera: Entity): Float =
-        (Minecraft.getInstance().gameRenderer as FovAccessor).`polyhitbox$fov`(partialTicks, true)
+    /*private fun effectiveFov(camera: Entity): Float = Minecraft.getInstance().gameRenderer.getFov(partialTicks, true)
     *///?}
 
     private fun beginFrame(cull: Frustum?): Boolean {
@@ -323,7 +319,7 @@ object HitboxRenderer {
         }
         cullFrustum = cull
         //? if = 1.8.9 {
-        /*hovered = mc.crosshairTarget?.entity
+        /*hovered = mc.hitResult?.entity
         *///?} else
         hovered = mc.crosshairPickEntity
         viewer = player
@@ -478,7 +474,7 @@ object HitboxRenderer {
             val config = configFor(entity) ?: continue
             // Cull first because it is pure math while isInvisibleTo walks scoreboard teams
             if (culled(entity, config)) continue
-            if (!vanillaVisible(entity, player)) continue
+            if (!vanillaVisible(entity)) continue
             if (entity.isInvisibleTo(player)) continue
             addDrawn(entity, config)
         }
@@ -502,24 +498,25 @@ object HitboxRenderer {
     private fun drawsBlend(mode: Int): Boolean = framePasses and blendPass(mode) != 0
 
     //? if >=26.3 {
-    private fun vanillaVisible(entity: Entity, player: Player): Boolean {
+    private fun vanillaVisible(entity: Entity): Boolean {
         val frustum = cullFrustum ?: return false
         val mc = Minecraft.getInstance()
         val chunkFadeDuration = Util.toMillis(mc.options.chunkSectionFadeInTime().get())
         return mc.levelExtractor.isEntityVisible(entity, frustum, camX, camY, camZ, partialTicks, chunkFadeDuration)
     }
     //?} elif >=26.2 {
-    /*private fun vanillaVisible(entity: Entity, player: Player): Boolean {
+    /*private fun vanillaVisible(entity: Entity): Boolean {
         val frustum = cullFrustum ?: return false
         return Minecraft.getInstance().levelExtractor.isEntityVisible(entity, frustum, camX, camY, camZ)
     }
     *///?} elif >=1.21.11 {
     /*// The vanilla hitbox debug renderer only frustum culls here
-    private fun vanillaVisible(entity: Entity, player: Player): Boolean = true
+    private fun vanillaVisible(entity: Entity): Boolean = true
     *///?} else {
-    /*private fun vanillaVisible(entity: Entity, player: Player): Boolean {
+    /*private fun vanillaVisible(entity: Entity): Boolean {
         val mc = Minecraft.getInstance()
         val frustum = cullFrustum ?: return false
+        val player = viewer ?: return false
         if (!mc.entityRenderDispatcher.shouldRender(entity, frustum, camX, camY, camZ) && !entity.hasIndirectPassenger(player)) return false
         //? if >1.8.9 {
         val pos = entity.blockPosition()
@@ -1121,6 +1118,8 @@ object HitboxRenderer {
     private val nextPieces = ArrayList<FogPoly>()
     private val spare = ArrayList<FogPoly>()
 
+    // Unboxed corners keep this per-frame path free of allocations
+    @Suppress("LongParameterList")
     private fun quad(
         vc: VertexConsumer,
         x1: Double, y1: Double, z1: Double,
@@ -1136,10 +1135,10 @@ object HitboxRenderer {
         }
         if (flat) {
             val color = if (fogMode == HitboxFog.CLEAR) argb else uniformColor
-            emit(vc, x1, y1, z1, color, 0)
-            emit(vc, x2, y2, z2, color, 1)
-            emit(vc, x3, y3, z3, color, 2)
-            emit(vc, x4, y4, z4, color, 3)
+            emit(vc, x1, y1, z1, color)
+            emit(vc, x2, y2, z2, color)
+            emit(vc, x3, y3, z3, color)
+            emit(vc, x4, y4, z4, color)
             //? if = 1.8.9
             //vc.vertices(quadData)
             return
@@ -1265,36 +1264,41 @@ object HitboxRenderer {
 
     private fun take(): FogPoly = if (spare.isEmpty()) FogPoly() else spare.removeAt(spare.size - 1)
 
-    //? if = 1.8.9
-    //private val quadData = IntArray(16)
+    //? if = 1.8.9 {
+    /*private val quadData = IntArray(16)
+
+    // Every flush sends exactly four vertices, so the slot wraps back to 0 right before it
+    private var quadSlot = 0
+    *///?}
 
     private fun fan(vc: VertexConsumer, poly: FogPoly, argb: Int) {
         var i = 1
         while (i + 1 < poly.n) {
-            vertex(vc, poly, 0, argb, 0)
-            vertex(vc, poly, i, argb, 1)
-            vertex(vc, poly, i + 1, argb, 2)
-            vertex(vc, poly, min(i + 2, poly.n - 1), argb, 3)
+            vertex(vc, poly, 0, argb)
+            vertex(vc, poly, i, argb)
+            vertex(vc, poly, i + 1, argb)
+            vertex(vc, poly, min(i + 2, poly.n - 1), argb)
             //? if = 1.8.9
             //vc.vertices(quadData)
             i += 2
         }
     }
 
-    private fun vertex(vc: VertexConsumer, poly: FogPoly, i: Int, argb: Int, slot: Int) {
+    private fun vertex(vc: VertexConsumer, poly: FogPoly, i: Int, argb: Int) {
         // Fog uses the true position to make sure drawing over the entity doesn't bypass fog
         val color = HitboxFog.apply(poly.a[i], poly.b[i], argb, blendMode)
-        emit(vc, poly.x[i], poly.y[i], poly.z[i], color, slot)
+        emit(vc, poly.x[i], poly.y[i], poly.z[i], color)
     }
 
-    private fun emit(vc: VertexConsumer, x: Double, y: Double, z: Double, argb: Int, slot: Int) {
+    private fun emit(vc: VertexConsumer, x: Double, y: Double, z: Double, argb: Int) {
         val color = HitboxBlend.fade(argb, blendMode)
         val baseScale = if (clamping) depthScale(x, y, z) else 1.0
         val scale = if (lineLayering) min(baseScale, VIEW_OFFSET_SCALE) else baseScale
         //? if > 1.8.9 {
         vc.addVertex((x * scale + eyeOffsetX).toFloat(), (y * scale + eyeOffsetY).toFloat(), (z * scale + eyeOffsetZ).toFloat()).setColor(color)
         //?} else {
-        /*val o = slot * 4
+        /*val o = quadSlot * 4
+        quadSlot = (quadSlot + 1) and 3
         quadData[o] = (x * scale).toFloat().toRawBits()
         quadData[o + 1] = (y * scale).toFloat().toRawBits()
         quadData[o + 2] = (z * scale).toFloat().toRawBits()
